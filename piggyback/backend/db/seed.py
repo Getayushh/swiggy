@@ -19,6 +19,12 @@ def seed_database(force: bool = False) -> None:
         cur = conn.cursor()
         existing = cur.execute("SELECT COUNT(*) FROM campuses").fetchone()[0]
         if existing > 0 and not force:
+            # Non-destructive campus branding update for existing prototype DBs
+            cur.execute(
+                "UPDATE campuses SET name = ? WHERE id = ? AND name = ?",
+                ("JIIT Noida Campus", "campus-1", "IIT Delhi Campus"),
+            )
+            conn.commit()
             return
 
         if force:
@@ -35,19 +41,19 @@ def seed_database(force: bool = False) -> None:
             ]:
                 cur.execute(f"DELETE FROM {tbl}")
 
-        # 1. Campus
+        # 1. Campus (JIIT Noida prototype)
         cur.execute(
             "INSERT INTO campuses (id, name, gate_points) VALUES (?, ?, ?)",
-            ("campus-1", "IIT Delhi Campus", json.dumps(["Gate 1 (Main)", "Gate 2 (Hostel Zone)", "Gate 3 (Academic)"])),
+            ("campus-1", "JIIT Noida Campus", json.dumps(["Gate 1 (Main)", "Gate 2 (Hostel Zone)", "Gate 3 (Academic)"])),
         )
 
-        # 2. Users (Student A = Host, Student B = Piggybacker, Student C = 3rd requester, Student D = No-show demo)
+        # 2. Clearly fictional demo users (Student A = Host, B = Piggybacker, C = 3rd requester, D = No-show demo)
         users = [
-            ("user-a", "Aarav Sharma", "aarav.sharma@iitd.ac.in", "campus-1", "Hostel B (Vindhyachal)", "Hostel Legend", 98.0, 340, 3, json.dumps(["outlet-haldiram", "outlet-instamart"])),
-            ("user-b", "Diya Patel", "diya.patel@iitd.ac.in", "campus-1", "Hostel B (Vindhyachal)", "Regular", 96.0, 145, 2, json.dumps(["outlet-dominos"])),
-            ("user-c", "Rohan Verma", "rohan.verma@iitd.ac.in", "campus-1", "Hostel A (Karakoram)", "Rookie", 88.0, 60, 1, json.dumps([])),
-            ("user-d", "Kabir Nair", "kabir.nair@iitd.ac.in", "campus-1", "Hostel C (Nilgiri)", "Regular", 92.0, 180, 2, json.dumps(["outlet-haldiram"])),
-            ("user-e", "Meera Iyer", "meera.iyer@iitd.ac.in", "campus-1", "Hostel D (Kailash)", "Hostel Legend", 99.0, 410, 4, json.dumps(["outlet-haldiram", "outlet-chaipoint", "outlet-instamart"])),
+            ("user-a", "Aarav Sharma", "aarav.demo@example.com", "campus-1", "Hostel B (Block B)", "Hostel Legend", 98.0, 340, 3, json.dumps(["outlet-haldiram", "outlet-instamart"])),
+            ("user-b", "Diya Patel", "diya.demo@example.com", "campus-1", "Hostel B (Block B)", "Regular", 96.0, 145, 2, json.dumps(["outlet-dominos"])),
+            ("user-c", "Rohan Verma", "rohan.demo@example.com", "campus-1", "Hostel A (Block A)", "Rookie", 88.0, 60, 1, json.dumps([])),
+            ("user-d", "Kabir Nair", "kabir.demo@example.com", "campus-1", "Hostel C (Block C)", "Regular", 92.0, 180, 2, json.dumps(["outlet-haldiram"])),
+            ("user-e", "Meera Iyer", "meera.demo@example.com", "campus-1", "Hostel D (Block D)", "Hostel Legend", 99.0, 410, 4, json.dumps(["outlet-haldiram", "outlet-chaipoint", "outlet-instamart"])),
         ]
         cur.executemany(
             "INSERT INTO users (id, name, college_email, campus_id, hostel, tier, reliability, points, streak_weeks, passport_stamps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

@@ -1,30 +1,38 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   MapPin,
-  Clock,
-  Users,
-  ShoppingBag,
   Sparkles,
   CheckCircle2,
-  XCircle,
   Lock,
   Coins,
-  Flame,
   Award,
   Plus,
   Minus,
   AlertTriangle,
   Heart,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
 import { FreshnessBadge, TierBadge, TravelClassBadge } from '../components/Badges';
 
 const GATES = ['Gate 1 (Main)', 'Gate 2 (Hostel Zone)', 'Gate 3 (Academic)'];
+const POLL_INTERVAL_MS = 8000;
 
-export default function StudentApp({ currentUser, outlets, onRefreshAll, showToast }) {
+export default function StudentApp({
+  currentUser,
+  outlets,
+  loading = false,
+  loadError = null,
+  onRetry,
+  onRefreshAll,
+  showToast,
+  mcpStatus = null,
+}) {
   const [subTab, setSubTab] = useState('outlet'); // outlet | group | cravings | points
   const [selectedOutletId, setSelectedOutletId] = useState('outlet-haldiram');
   const [menuData, setMenuData] = useState({ items: [], source: 'mock_fallback', tool: 'get_restaurant_menu' });
+  const [menuLoading, setMenuLoading] = useState(false);
+  const [menuError, setMenuError] = useState(null);
   const [outletPbs, setOutletPbs] = useState([]);
   const [activePbId, setActivePbId] = useState('pb-seed-1');
   const [activePb, setActivePb] = useState(null);
@@ -35,56 +43,96 @@ export default function StudentApp({ currentUser, outlets, onRefreshAll, showToa
   const [dropPoint, setDropPoint] = useState('Gate 2 (Hostel Zone)');
   const [feed, setFeed] = useState({ ranked_groups: [], craving_nudges: [] });
   const [cravings, setCravings] = useState([]);
+  const [feedLoading, setFeedLoading] = useState(false);
+  const [feedError, setFeedError] = useState(null);
   const [hotWarning, setHotWarning] = useState(null);
   const [countdownSec, setCountdownSec] = useState(600);
 
-  const selectedOutlet = outlets.find((o) => o.id === selectedOutletId) || outlets[0];
+  const selectedOutlet = outlets.find((o) => o.id === selectedOutletId) || outlets[0] || null;
+  const effectiveOutletId = selectedOutlet?.id || selectedOutletId;
+  const currentUserId = currentUser?.id || null;
 
-  const loadOutletData = async () => {
-    if (!selectedOutletId || !currentUser) return;
+  const loadOutletData = useCallback(async ({ showSpinner = false } = {}) => {
+    if (!effectiveOutletId || !currentUserId) return;
+    if (showSpinner) setMenuLoading(true);
+
     try {
-      const [m, pbs] = await Promise.all([
-        api.getMenu(selectedOutletId),
-        api.getOutletPiggybacks(selectedOutletId, currentUser.id),
+      const [menuRes, pbsRes] = await Promise.allSettled([
+        api.getMenu(effectiveOutletId),
+        api.getOutletPiggybacks(effectiveOutletId, currentUserId),
       ]);
-      setMenuData(m);
-      setOutletPbs(pbs);
-      if (pbs.length > 0 && (!activePb || activePb.outlet_id !== selectedOutletId)) {
-        setActivePbId(pbs[0].id);
-        setActivePb(pbs[0]);
-      } else if (activePbId) {
-        const found = pbs.find((p) => p.id === activePbId);
-        if (found) setActivePb(found);
-      }
-    } catch {
-      // ignore transient poll errors
-    }
-  };
 
-  const loadFeedAndCravings = async () => {
-    if (!currentUser) return;
-    try {
-      const [f, c] = await Promise.all([api.getFeed(currentUser.id), api.getCravings()]);
-      setFeed(f);
-      setCravings(c);
-    } catch {
-      // ignore
+      if (menuRes.status === 'fulfilled') {
+        setMenuData(menuRes.value);
+        setMenuError(null);
+      } else {
+        setMenuError(menuRes.reason?.message || 'Failed to load restaurant menu');
+      }
+
+      if (pbsRes.status === 'fulfilled') {
+        const pbs = Array.isArray(pbsRes.value) ? pbsRes.value : [];
+        setOutletPbs(pbs);
+        setActivePb((prev) => {
+          const matched = pbs.find((p) => p.id === activePbId);
+          if (matched) return matched;
+          if (pbs.length > 0 && (!prev || prev.outlet_id !== effectiveOutletId || !pbs.some((p) => p.id === prev.id))) {
+            setActivePbId(pbs[0].id);
+            return pbs[0];
+          }
+          return pbs.length === 0 ? null : prev;
+        });
+      } else {
+        setMenuError((prev) => prev || pbsRes.reason?.message || 'Failed to load active piggybacks');
+      }
+    } finally {
+      if (showSpinner) setMenuLoading(false);
     }
-  };
+  }, [effectiveOutletId, currentUserId, activePbId]);
+
+  const loadFeedAndCravings = useCallback(async ({ showSpinner = false } = {}) => {
+    if (!currentUserId) return;
+    if (showSpinner) setFeedLoading(true);
+    try {
+      const [feedRes, cravingsRes] = await Promise.allSettled([
+        api.getFeed(currentUserId),
+        api.getCravings(),
+      ]);
+
+      let errMsg = null;
+      if (feedRes.status === 'fulfilled') {
+        setFeed(feedRes.value || { ranked_groups: [], craving_nudges: [] });
+      } else {
+        errMsg = feedRes.reason?.message || 'Failed to load Piggyback feed';
+      }
+
+      if (cravingsRes.status === 'fulfilled') {
+        setCravings(Array.isArray(cravingsRes.value) ? cravingsRes.value : []);
+      } else {
+        errMsg = errMsg || cravingsRes.reason?.message || 'Failed to load cravings';
+      }
+      setFeedError(errMsg);
+    } finally {
+      if (showSpinner) setFeedLoading(false);
+    }
+  }, [currentUserId]);
 
   useEffect(() => {
-    loadOutletData();
-    loadFeedAndCravings();
-  }, [selectedOutletId, currentUser?.id]);
+    const initialTimer = setTimeout(() => {
+      loadOutletData({ showSpinner: true });
+      loadFeedAndCravings({ showSpinner: true });
+    }, 0);
+    return () => clearTimeout(initialTimer);
+  }, [effectiveOutletId, currentUserId, loadOutletData, loadFeedAndCravings]);
 
-  // 2-second live polling (Section 9 & 18)
+  // Reasonable polling interval (paused when tab is hidden)
   useEffect(() => {
     const id = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       loadOutletData();
       if (subTab === 'cravings') loadFeedAndCravings();
-    }, 2000);
+    }, POLL_INTERVAL_MS);
     return () => clearInterval(id);
-  }, [selectedOutletId, currentUser?.id, activePbId, subTab]);
+  }, [loadOutletData, loadFeedAndCravings, subTab]);
 
   // Countdown tick
   useEffect(() => {
@@ -261,7 +309,7 @@ export default function StudentApp({ currentUser, outlets, onRefreshAll, showToa
           <div>
             <div className="flex items-center gap-1 text-xs text-orange-100">
               <MapPin className="w-3.5 h-3.5" />
-              <span>IIT Delhi Campus • {currentUser?.hostel?.split(' (')[0]}</span>
+              <span>JIIT Noida Campus{currentUser?.hostel ? ` • ${currentUser.hostel.split(' (')[0]}` : ''}</span>
             </div>
             <div className="font-extrabold text-lg tracking-tight flex items-center gap-1.5">
               <span>Swiggy Piggyback</span>
@@ -300,6 +348,49 @@ export default function StudentApp({ currentUser, outlets, onRefreshAll, showToa
 
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 bg-slate-50">
+        {mcpStatus && mcpStatus.is_simulated && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-[11px] text-amber-900">
+            <b>Prototype / Demo Mode:</b> Using mock fallback catalog. Payment shares, order placement, OTPs, and Piggy Points are simulated.
+          </div>
+        )}
+
+        {subTab === 'outlet' && !selectedOutlet && (
+          loading ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-2">
+              <div className="w-6 h-6 border-2 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto" />
+              <div className="text-sm font-semibold text-slate-700">Loading JIIT Noida campus outlets...</div>
+              <p className="text-xs text-slate-500">Connecting to the Piggyback backend. Free-tier cold starts can take up to 50 seconds.</p>
+            </div>
+          ) : loadError ? (
+            <div className="bg-rose-50 rounded-2xl border border-rose-200 p-6 text-center space-y-3">
+              <AlertTriangle className="w-7 h-7 text-rose-600 mx-auto" />
+              <div className="text-sm font-bold text-rose-900">Unable to load Student App data</div>
+              <p className="text-xs text-rose-700">{loadError}</p>
+              {onRetry && (
+                <button
+                  onClick={onRetry}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Retry
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center space-y-2">
+              <div className="text-sm font-semibold text-slate-700">No campus outlets available yet</div>
+              <p className="text-xs text-slate-500">Check that the backend database has been seeded.</p>
+              {onRetry && (
+                <button
+                  onClick={onRetry}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                </button>
+              )}
+            </div>
+          )
+        )}
+
         {subTab === 'outlet' && selectedOutlet && (
           <>
             {/* Outlet Picker */}
@@ -413,6 +504,26 @@ export default function StudentApp({ currentUser, outlets, onRefreshAll, showToa
             {/* Menu List */}
             <div className="space-y-2">
               <div className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">Menu</div>
+              {menuError && (
+                <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between gap-2">
+                  <span>{menuError}</span>
+                  <button
+                    onClick={() => loadOutletData({ showSpinner: true })}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-rose-300 rounded-lg font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" /> Retry
+                  </button>
+                </div>
+              )}
+              {menuLoading && menuData.items.length === 0 ? (
+                <div className="bg-white rounded-xl p-4 border border-slate-200 text-center text-xs text-slate-500">
+                  Loading menu items...
+                </div>
+              ) : menuData.items.length === 0 && !menuError ? (
+                <div className="bg-white rounded-xl p-4 border border-slate-200 text-center text-xs text-slate-500">
+                  No menu items returned for {selectedOutlet.name}.
+                </div>
+              ) : null}
               {menuData.items.map((item) => {
                 const qty = cart[item.item_ref]?.qty || 0;
                 return (
@@ -740,6 +851,22 @@ export default function StudentApp({ currentUser, outlets, onRefreshAll, showToa
 
         {subTab === 'cravings' && (
           <div className="space-y-3">
+            {feedError && (
+              <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-800 flex items-center justify-between gap-2">
+                <span>{feedError}</span>
+                <button
+                  onClick={() => loadFeedAndCravings({ showSpinner: true })}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-rose-300 rounded-lg font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" /> Retry
+                </button>
+              </div>
+            )}
+            {feedLoading && feed.ranked_groups.length === 0 && cravings.length === 0 && (
+              <div className="bg-white rounded-xl p-4 border border-slate-200 text-center text-xs text-slate-500">
+                Loading campus feed and cravings...
+              </div>
+            )}
             {feed.craving_nudges.length > 0 && (
               <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-1.5">
                 <div className="text-xs font-bold text-amber-900 flex items-center gap-1">

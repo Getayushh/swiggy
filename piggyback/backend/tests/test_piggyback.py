@@ -115,3 +115,110 @@ def test_end_to_end_consent_split_points_and_otp_handoff():
     noshow_b = client.post(f"/api/partner/bags/{mem_b['bag_code']}/no-show")
     assert noshow_b.status_code == 200
     assert noshow_b.json()["status"] == "not_collected"
+
+
+def test_root_health_and_campus_branding():
+    root = client.get("/")
+    assert root.status_code == 200
+    assert root.json()["status"] == "ok"
+    assert root.json()["campus"] == "JIIT Noida Campus"
+    assert root.json()["docs"] == "/docs"
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+    assert health.json()["database"] == "ok"
+
+    users = client.get("/api/users").json()
+    assert len(users) >= 3
+    for u in users:
+        assert "iitd.ac.in" not in u["college_email"]
+        assert u["college_email"].endswith("@example.com")
+
+
+def test_cors_allows_configured_origin_and_blocks_wildcard():
+    ok = client.options(
+        "/api/users",
+        headers={
+            "Origin": "https://swiggy-mauve-xi.vercel.app",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert ok.headers.get("access-control-allow-origin") == "https://swiggy-mauve-xi.vercel.app"
+    assert ok.headers.get("access-control-allow-credentials") == "true"
+
+    blocked = client.options(
+        "/api/users",
+        headers={
+            "Origin": "https://untrusted.example.org",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert blocked.headers.get("access-control-allow-origin") is None
+
+
+def test_dashboard_metrics_have_no_artificial_floor():
+    # Seeded DB has 2 open piggybacks with zero piggybackers yet -> actual fill rate must be 0%.
+    res = client.get("/api/dashboard/impact")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["fill_rate_pct"] == 0
+    assert data["is_demo_data"] is True
+    assert "not live Swiggy" in data["disclaimer"]
+    assert data["wrong_bag_incidents"] == 0
+
+    # Clearing piggybacks and events should produce clean zeroed metrics safely.
+    from db.database import get_connection
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM events")
+        conn.execute("DELETE FROM cart_items")
+        conn.execute("DELETE FROM members")
+        conn.execute("DELETE FROM piggybacks")
+        conn.commit()
+    finally:
+        conn.close()
+
+    empty = client.get("/api/dashboard/impact").json()
+    assert empty["trips_saved"] == 0
+    assert empty["rupees_saved"] == 0
+    assert empty["fill_rate_pct"] == 0
+    assert empty["avg_time_to_fill_sec"] == 0
+    assert empty["hot_guarantee_pct"] == 0
+
+
+def test_mcp_status_distinguishes_configured_from_verified(monkeypatch):
+    from adapters.swiggy_mcp import swiggy_mcp
+    monkeypatch.setenv("SWIGGY_MCP_TOKEN", "dummy-non-secret-test-value")
+    swiggy_mcp.last_live_success = False
+    swiggy_mcp.last_live_attempt_at = None
+    swiggy_mcp.last_error = None
+    status = client.get("/api/mcp/status").json()
+    assert status["token_configured"] is True
+    assert status["connected"] is False
+    assert status["mode"] == "token_configured_unverified"
+    assert "dummy-non-secret-test-value" not in str(status)
+
+
+def test_demo_reset_requires_token_when_configured(monkeypatch):
+    monkeypatch.setenv("DEMO_RESET_TOKEN", "test-reset-secret")
+    denied = client.post("/api/demo/reset")
+    assert denied.status_code == 403
+
+    wrong = client.post("/api/demo/reset", headers={"X-Demo-Reset-Token": "wrong"})
+    assert wrong.status_code == 403
+
+    status = client.get("/api/demo/status").json()
+    assert status["reset_mode"] == "token_required"
+
+    allowed = client.post("/api/demo/reset", headers={"X-Demo-Reset-Token": "test-reset-secret"})
+    assert allowed.status_code == 200
+    assert allowed.json()["ok"] is True
+
+
+def test_demo_reset_disabled_in_production_without_token(monkeypatch):
+    monkeypatch.delenv("DEMO_RESET_TOKEN", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+    denied = client.post("/api/demo/reset")
+    assert denied.status_code == 403
+    assert client.get("/api/demo/status").json()["reset_mode"] == "disabled_production"

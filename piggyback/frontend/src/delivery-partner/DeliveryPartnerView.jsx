@@ -1,8 +1,15 @@
 import React, { useState } from 'react';
-import { CheckCircle2, XCircle, Camera, AlertTriangle, PackageCheck, UserX } from 'lucide-react';
+import { CheckCircle2, XCircle, Camera, AlertTriangle, PackageCheck, UserX, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 
-export default function DeliveryPartnerView({ deliveries, onRefresh, showToast }) {
+export default function DeliveryPartnerView({
+  deliveries,
+  loading = false,
+  error = null,
+  onRetry,
+  onRefresh,
+  showToast,
+}) {
   const [otpInputs, setOtpInputs] = useState({});
   const [bagFeedback, setBagFeedback] = useState({});
   const [busyBag, setBusyBag] = useState(null);
@@ -70,12 +77,31 @@ export default function DeliveryPartnerView({ deliveries, onRefresh, showToast }
         </div>
       </div>
 
-      {deliveries.length === 0 ? (
+      {loading ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
+          <div className="w-6 h-6 border-2 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+          <div className="font-semibold text-slate-700">Loading active delivery trips...</div>
+        </div>
+      ) : error && deliveries.length === 0 ? (
+        <div className="bg-rose-50 rounded-2xl border border-rose-200 p-8 text-center space-y-3">
+          <AlertTriangle className="w-8 h-8 text-rose-600 mx-auto" />
+          <div className="font-bold text-rose-900">Unable to load delivery trips</div>
+          <p className="text-xs text-rose-700">{error}</p>
+          {onRetry && (
+            <button
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Retry
+            </button>
+          )}
+        </div>
+      ) : deliveries.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
           <PackageCheck className="w-10 h-10 text-slate-300 mx-auto mb-2" />
           <div className="font-semibold text-slate-700">No active Piggyback trips out for delivery yet</div>
           <p className="text-xs text-slate-500 mt-1">
-            In the Student App tab, accept a Piggybacker, lock the group, confirm all members, and tap &ldquo;Place Order&rdquo; to dispatch a trip here.
+            Seeded groups are still OPEN and have not been dispatched. In the Student App tab, accept a Piggybacker, lock the group, confirm all members, and tap &ldquo;Place Order&rdquo; to dispatch a simulated trip here.
           </p>
         </div>
       ) : (
@@ -177,7 +203,7 @@ export default function DeliveryPartnerView({ deliveries, onRefresh, showToast }
                     {isDelivered && (
                       <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-emerald-700">
                         <Camera className="w-3.5 h-3.5" />
-                        <span>Gate bag photo proof logged • Piggy Points credited</span>
+                        <span>Simulated gate bag photo proof logged • Piggy Points credited</span>
                       </div>
                     )}
 

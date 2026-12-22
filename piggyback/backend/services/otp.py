@@ -98,18 +98,35 @@ def verify_bag_otp(conn: sqlite3.Connection, bag_code: str, submitted_otp: str) 
     ).fetchone()[0]
     if remaining == 0:
         cur.execute("UPDATE piggybacks SET status = 'DELIVERED' WHERE id = ?", (member["piggyback_id"],))
+        pb_row = cur.execute("SELECT created_at FROM piggybacks WHERE id = ?", (member["piggyback_id"],)).fetchone()
+        fill_time_sec = None
+        if pb_row and pb_row["created_at"]:
+            try:
+                created_dt = datetime.fromisoformat(pb_row["created_at"])
+                now_dt = datetime.fromisoformat(now)
+                fill_time_sec = max(0, int((now_dt - created_dt).total_seconds()))
+            except ValueError:
+                fill_time_sec = None
         all_members = cur.execute(
             "SELECT COUNT(*) FROM members WHERE piggyback_id = ? AND status = 'delivered'",
             (member["piggyback_id"],),
         ).fetchone()[0]
         trips_saved = max(0, all_members - 1)
+        payload: Dict[str, Any] = {
+            "members": all_members,
+            "trips_saved": trips_saved,
+            "rupees_saved": trips_saved * 30,
+            "hot_ok": True,
+        }
+        if fill_time_sec is not None:
+            payload["fill_time_sec"] = fill_time_sec
         cur.execute(
             "INSERT INTO events (id, piggyback_id, type, payload, created_at) VALUES (?, ?, ?, ?, ?)",
             (
                 f"ev-{uuid.uuid4().hex[:8]}",
                 member["piggyback_id"],
                 "PIGGYBACK_DELIVERED",
-                json.dumps({"members": all_members, "trips_saved": trips_saved, "rupees_saved": trips_saved * 30, "hot_ok": True, "fill_time_sec": 195}),
+                json.dumps(payload),
                 now,
             ),
         )

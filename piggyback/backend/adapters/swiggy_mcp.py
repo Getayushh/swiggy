@@ -14,6 +14,7 @@ deterministic campus mock data behind the exact same signatures and flags `sourc
 
 import os
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 import httpx
 
@@ -55,9 +56,12 @@ MOCK_MENUS: Dict[str, List[Dict[str, Any]]] = {
 
 class SwiggyMCPAdapter:
     def __init__(self) -> None:
-        self.token: Optional[str] = os.getenv("SWIGGY_MCP_TOKEN") or None
+        self.token: Optional[str] = (os.getenv("SWIGGY_MCP_TOKEN") or "").strip() or None
+        self.last_live_success: bool = False
+        self.last_live_attempt_at: Optional[str] = None
+        self.last_error: Optional[str] = None
+        self.last_source: str = "mock_fallback"
         self.last_call_meta: Dict[str, Any] = {
-            "mode": "live" if self.token else "mock_fallback",
             "servers": {
                 "swiggy-food": FOOD_MCP_URL,
                 "swiggy-instamart": IM_MCP_URL,
@@ -66,22 +70,60 @@ class SwiggyMCPAdapter:
             },
         }
 
+    def _refresh_token(self) -> Optional[str]:
+        self.token = (os.getenv("SWIGGY_MCP_TOKEN") or "").strip() or None
+        return self.token
+
     def get_status(self) -> Dict[str, Any]:
+        token_configured = bool(self._refresh_token())
+        if not token_configured:
+            mode = "mock_fallback"
+            status_label = "Demo / Mock Fallback (no MCP token configured)"
+            connected = False
+        elif self.last_live_success and self.last_error is None:
+            mode = "live_verified"
+            status_label = "Connected (last live Swiggy MCP request succeeded)"
+            connected = True
+        elif self.last_live_attempt_at and self.last_error:
+            mode = "mock_fallback"
+            status_label = "Token configured, live MCP request failed — using mock fallback"
+            connected = False
+        else:
+            mode = "token_configured_unverified"
+            status_label = "Token configured — live connection not yet verified"
+            connected = False
+
         return {
             "mcp_provider": "Swiggy Official MCP Servers Only",
-            "mode": "live" if self.token else "mock_fallback",
-            "token_configured": bool(self.token),
+            "mode": mode,
+            "status_label": status_label,
+            "connected": connected,
+            "token_configured": token_configured,
+            "last_live_success": self.last_live_success,
+            "last_live_attempt_at": self.last_live_attempt_at,
+            "last_source": self.last_source,
+            "last_error": self.last_error,
+            "is_simulated": not connected,
+            "simulation_note": (
+                "Live Swiggy MCP calls are not verified; catalog, cart sync, order placement, "
+                "individual payment shares, pickup OTPs, and Piggy Points run in prototype demo/simulation mode."
+                if not connected
+                else "Individual payment shares, pickup OTPs, and Piggy Points are simulated by Piggyback."
+            ),
             "endpoints": {
-                "food": {"url": FOOD_MCP_URL, "tools_count": 20, "active": True},
-                "instamart": {"url": IM_MCP_URL, "tools_count": 16, "active": True},
+                "food": {"url": FOOD_MCP_URL, "tools_count": 20, "active": True, "verified": connected and self.last_source == "swiggy_food_mcp"},
+                "instamart": {"url": IM_MCP_URL, "tools_count": 16, "active": True, "verified": connected and self.last_source == "swiggy_im_mcp"},
                 "dineout": {"url": DINEOUT_MCP_URL, "tools_count": 11, "active": False, "phase": "Phase 2 (Piggyback Dine)"},
                 "scenes": {"url": SCENES_MCP_URL, "tools_count": 15, "active": False, "phase": "Phase 2 (Fest Perks)"},
             },
         }
 
-    def _call_mcp(self, endpoint: str, tool_name: str, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        if not self.token:
+    def _call_mcp(self, endpoint: str, tool_name: str, arguments: Dict[str, Any], source_name: str) -> Optional[Dict[str, Any]]:
+        token = self._refresh_token()
+        if not token:
+            self.last_source = "mock_fallback"
             return None
+        self.last_live_attempt_at = datetime.now(timezone.utc).isoformat()
         payload = {
             "jsonrpc": "2.0",
             "id": str(uuid.uuid4()),
@@ -89,7 +131,7 @@ class SwiggyMCPAdapter:
             "params": {"name": tool_name, "arguments": arguments},
         }
         headers = {
-            "Authorization": f"Bearer {self.token}",
+            "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         }
@@ -99,64 +141,79 @@ class SwiggyMCPAdapter:
                 if resp.status_code == 200:
                     data = resp.json()
                     if "result" in data:
+                        self.last_live_success = True
+                        self.last_error = None
+                        self.last_source = source_name
                         return data["result"]
-        except Exception:
-            return None
+                    self.last_error = "MCP response missing result payload"
+                else:
+                    self.last_error = f"MCP endpoint returned HTTP {resp.status_code}"
+        except Exception as exc:
+            self.last_error = f"MCP request failed: {type(exc).__name__}"
+        self.last_live_success = False
+        self.last_source = "mock_fallback"
         return None
 
     def get_addresses(self) -> Dict[str, Any]:
-        live = self._call_mcp(FOOD_MCP_URL, "get_addresses", {})
+        live = self._call_mcp(FOOD_MCP_URL, "get_addresses", {}, "swiggy_food_mcp")
         if live is not None:
-            return {"source": "swiggy_food_mcp", "tool": "get_addresses", "data": live}
+            return {"source": "swiggy_food_mcp", "tool": "get_addresses", "simulated": False, "data": live}
         return {
             "source": "mock_fallback",
             "tool": "get_addresses",
+            "simulated": True,
             "data": [
-                {"addressId": "campus-gate-1", "label": "Gate 1 (Main)", "campus": "IIT Delhi Campus"},
-                {"addressId": "campus-gate-2", "label": "Gate 2 (Hostel Zone)", "campus": "IIT Delhi Campus"},
-                {"addressId": "campus-gate-3", "label": "Gate 3 (Academic)", "campus": "IIT Delhi Campus"},
+                {"addressId": "campus-gate-1", "label": "Gate 1 (Main)", "campus": "JIIT Noida Campus"},
+                {"addressId": "campus-gate-2", "label": "Gate 2 (Hostel Zone)", "campus": "JIIT Noida Campus"},
+                {"addressId": "campus-gate-3", "label": "Gate 3 (Academic)", "campus": "JIIT Noida Campus"},
             ],
         }
 
     def get_restaurant_menu(self, outlet_id: str, swiggy_ref: str, travel_class: str) -> Dict[str, Any]:
         endpoint = IM_MCP_URL if travel_class == "instamart" else FOOD_MCP_URL
         tool = "search_products" if travel_class == "instamart" else "get_restaurant_menu"
-        live = self._call_mcp(endpoint, tool, {"restaurantId": swiggy_ref})
+        source_name = f"swiggy_{'im' if travel_class == 'instamart' else 'food'}_mcp"
+        live = self._call_mcp(endpoint, tool, {"restaurantId": swiggy_ref}, source_name)
         if live is not None:
-            return {"source": f"swiggy_{'im' if travel_class == 'instamart' else 'food'}_mcp", "tool": tool, "items": live}
+            return {"source": source_name, "tool": tool, "simulated": False, "items": live}
         return {
             "source": "mock_fallback",
             "tool": tool,
+            "simulated": True,
             "items": MOCK_MENUS.get(outlet_id, []),
         }
 
     def update_food_cart(self, swiggy_ref: str, travel_class: str, combined_items: List[Dict[str, Any]]) -> Dict[str, Any]:
         endpoint = IM_MCP_URL if travel_class == "instamart" else FOOD_MCP_URL
         tool = "update_im_cart" if travel_class == "instamart" else "update_food_cart"
-        live = self._call_mcp(endpoint, tool, {"restaurantId": swiggy_ref, "items": combined_items})
+        source_name = f"swiggy_{'im' if travel_class == 'instamart' else 'food'}_mcp"
+        live = self._call_mcp(endpoint, tool, {"restaurantId": swiggy_ref, "items": combined_items}, source_name)
         if live is not None:
-            return {"source": f"swiggy_{'im' if travel_class == 'instamart' else 'food'}_mcp", "tool": tool, "cart": live}
+            return {"source": source_name, "tool": tool, "simulated": False, "cart": live}
         return {
             "source": "mock_fallback",
             "tool": tool,
+            "simulated": True,
             "cart": {"restaurantId": swiggy_ref, "itemCount": sum(i["qty"] for i in combined_items), "status": "READY"},
         }
 
     def place_order(self, swiggy_ref: str, travel_class: str, drop_point: str, combined_items: List[Dict[str, Any]]) -> Dict[str, Any]:
         endpoint = IM_MCP_URL if travel_class == "instamart" else FOOD_MCP_URL
         tool = "place_im_order" if travel_class == "instamart" else "place_food_order"
-        live = self._call_mcp(endpoint, tool, {"restaurantId": swiggy_ref, "dropPoint": drop_point, "items": combined_items})
+        source_name = f"swiggy_{'im' if travel_class == 'instamart' else 'food'}_mcp"
+        live = self._call_mcp(endpoint, tool, {"restaurantId": swiggy_ref, "dropPoint": drop_point, "items": combined_items}, source_name)
         if live is not None:
-            return {"source": f"swiggy_{'im' if travel_class == 'instamart' else 'food'}_mcp", "tool": tool, "order": live}
-        order_ref = f"SWG-{uuid.uuid4().hex[:6].upper()}"
+            return {"source": source_name, "tool": tool, "simulated": False, "order": live}
+        order_ref = f"DEMO-SWG-{uuid.uuid4().hex[:6].upper()}"
         return {
             "source": "mock_fallback",
             "tool": tool,
+            "simulated": True,
             "order": {
                 "orderId": order_ref,
-                "status": "PLACED",
+                "status": "SIMULATED_PLACED",
                 "dropPoint": drop_point,
-                "note": "Combined cart placed on host Swiggy account; per-member payment & OTP simulated by Piggyback.",
+                "note": "Prototype simulation only — no real Swiggy order or payment transaction occurred.",
             },
         }
 

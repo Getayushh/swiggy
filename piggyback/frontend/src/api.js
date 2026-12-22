@@ -1,20 +1,92 @@
-const BASE = '/api';
+export function resolveApiBase(rawBase = import.meta.env?.VITE_API_BASE_URL) {
+  const trimmed = (rawBase || '').trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return '/api';
+  }
+  if (trimmed === '/api' || trimmed.endsWith('/api')) {
+    return trimmed;
+  }
+  return `${trimmed}/api`;
+}
+
+export const API_BASE_URL = resolveApiBase();
+const DEFAULT_TIMEOUT_MS = 25000;
+
+function normalizePath(path) {
+  const withSlash = path.startsWith('/') ? path : `/${path}`;
+  if (withSlash === '/api') return '';
+  if (withSlash.startsWith('/api/')) return withSlash.slice(4);
+  return withSlash;
+}
 
 async function req(path, options = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.detail || data.error || `Request failed (${res.status})`);
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, headers = {}, ...fetchOptions } = options;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const url = `${API_BASE_URL}${normalizePath(path)}`;
+
+  try {
+    const res = await fetch(url, {
+      ...fetchOptions,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      signal: controller.signal,
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+    const data = isJson ? await res.json().catch(() => null) : null;
+
+    if (!res.ok) {
+      const message =
+        data?.detail ||
+        data?.error ||
+        (res.status === 404 && !isJson
+          ? `API endpoint not found at ${url}. Check VITE_API_BASE_URL configuration.`
+          : `Request failed (${res.status})`);
+      const err = new Error(message);
+      err.status = res.status;
+      err.url = url;
+      throw err;
+    }
+
+    if (!isJson || data === null) {
+      const err = new Error(
+        `Unexpected non-JSON response from ${url}. Check VITE_API_BASE_URL points to the FastAPI backend.`
+      );
+      err.status = res.status;
+      err.url = url;
+      throw err;
+    }
+
+    return data;
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      const err = new Error(
+        `Request timed out contacting backend (${API_BASE_URL}). Render free-tier services may be waking up — please retry.`
+      );
+      err.isTimeout = true;
+      throw err;
+    }
+    if (error instanceof TypeError) {
+      const err = new Error(
+        `Unable to reach backend (${API_BASE_URL}). Verify the backend is live and CORS allows this origin.`
+      );
+      err.isNetworkError = true;
+      throw err;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return data;
 }
 
 export const api = {
   getMcpStatus: () => req('/mcp/status'),
-  resetDemo: () => req('/demo/reset', { method: 'POST' }),
+  getDemoStatus: () => req('/demo/status'),
+  resetDemo: (resetToken) => {
+    const headers = resetToken ? { 'X-Demo-Reset-Token': resetToken } : {};
+    return req('/demo/reset', { method: 'POST', headers });
+  },
   getUsers: () => req('/users'),
   getOutlets: () => req('/outlets'),
   getMenu: (outletId) => req(`/outlets/${outletId}/menu`),
