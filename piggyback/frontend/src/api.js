@@ -1,4 +1,7 @@
-export function resolveApiBase(rawBase = import.meta.env?.VITE_API_BASE_URL) {
+// Direct dot access (no optional chaining) is required so Vite statically inlines VITE_API_BASE_URL at build time.
+const BUILD_TIME_API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+
+export function resolveApiBase(rawBase = BUILD_TIME_API_BASE_URL) {
   const trimmed = (rawBase || '').trim().replace(/\/+$/, '');
   if (!trimmed) {
     return '/api';
